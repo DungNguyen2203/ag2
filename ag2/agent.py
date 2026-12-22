@@ -99,6 +99,7 @@ from .utils import (
     AGENT_CONTEXT_DEPENDENCY_KEY,
     CONFIGURED_DEPENDENCIES_CONTEXT_KEY,
     CONFIGURED_PROMPT_CONTEXT_KEY,
+    INVOCATION_MIDDLEWARE_CONTEXT_KEY,
     MODEL_CONFIG_CONTEXT_DEPENDENCY_KEY,
 )
 
@@ -1523,6 +1524,8 @@ class Agent(PluginTarget, Generic[TResult]):
             _set_for_turn(stack, context.dependencies, CONFIGURED_DEPENDENCIES_CONTEXT_KEY, configured)
             # Refreshed before each LLM call by `_ConfiguredPrompt`.
             _set_for_turn(stack, context.dependencies, CONFIGURED_PROMPT_CONTEXT_KEY, ())
+            # Read by delegations so a worker's tool calls pass the same request middleware.
+            _set_for_turn(stack, context.dependencies, INVOCATION_MIDDLEWARE_CONTEXT_KEY, additional_middleware)
             delegation = _owned_delegation(context)
             lifecycle: RunLifecycle | None = None
             if delegation is not None:

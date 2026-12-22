@@ -24,6 +24,10 @@ CONFIGURED_DEPENDENCIES_CONTEXT_KEY = "__ag2_configured_dependencies__"
 # LLM call: after the agent's own middleware, before anything supplied for the
 # current invocation only (plugin prompts, invocation middleware).
 CONFIGURED_PROMPT_CONTEXT_KEY = "__ag2_configured_prompt__"
+# Middleware supplied for the running request (``ask(middleware=...)``). The
+# request's delegations apply it to their tool calls, so a check the caller put
+# on the request also covers the tools a worker calls.
+INVOCATION_MIDDLEWARE_CONTEXT_KEY = "__ag2_invocation_middleware__"
 
 
 def _validate_timeout(timeout: float | None) -> None:

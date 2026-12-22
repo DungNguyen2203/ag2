@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ag2.annotations import Context
-from ag2.events import Usage
+from ag2.events import BaseEvent, ToolCallEvent, Usage
 from ag2.exceptions import HumanInputError
+from ag2.middleware.base import BaseMiddleware, MiddlewareFactory, ToolExecution, ToolResultType
+from ag2.middleware.describe import MiddlewareDescription, _describe
 from ag2.scopes import derive_child_variables
 from ag2.stream import MemoryStream, Stream
-from ag2.utils import CONFIGURED_DEPENDENCIES_CONTEXT_KEY
+from ag2.utils import CONFIGURED_DEPENDENCIES_CONTEXT_KEY, INVOCATION_MIDDLEWARE_CONTEXT_KEY
 
 from ._forwarding import PARENT_CANCELLED, DelegationRegistry, Forwarder
 
@@ -34,6 +36,39 @@ class TaskResult:
     cancelled: bool = False
 
 
+class _ParentToolCalls(BaseMiddleware):
+    def __init__(self, event: BaseEvent, context: Context, inner: BaseMiddleware) -> None:
+        super().__init__(event, context)
+        self._inner = inner
+
+    async def on_tool_execution(
+        self,
+        call_next: ToolExecution,
+        event: ToolCallEvent,
+        context: Context,
+    ) -> ToolResultType:
+        return await self._inner.on_tool_execution(call_next, event, context)
+
+
+class _ParentRequestToolMiddleware:
+    """Apply middleware from the parent's request to a worker's tool calls only.
+
+    A check the caller put on the request (``ask(middleware=...)``), such as one
+    that denies a tool, then also covers the tools a worker calls. The worker's
+    turns, model calls and human input stay its own, so per-agent middleware
+    like telemetry does not report the worker as the parent.
+    """
+
+    def __init__(self, middleware: MiddlewareFactory) -> None:
+        self._middleware = middleware
+
+    def describe(self) -> MiddlewareDescription:
+        return MiddlewareDescription(kind=type(self).__qualname__, inner=(_describe(self._middleware),))
+
+    def __call__(self, event: BaseEvent, context: Context) -> BaseMiddleware:
+        return _ParentToolCalls(event, context, self._middleware(event, context))
+
+
 def _inherited_dependencies(parent: Mapping[Any, Any], worker_keys: Collection[Any]) -> dict[Any, Any]:
     """Select the parent's dependencies a worker receives as invocation dependencies.
 
@@ -46,7 +81,7 @@ def _inherited_dependencies(parent: Mapping[Any, Any], worker_keys: Collection[A
     inherited: dict[Any, Any] = {}
     inherited_configuration: dict[Any, Any] = {}
     for key, value in parent.items():
-        if key == CONFIGURED_DEPENDENCIES_CONTEXT_KEY:
+        if key in (CONFIGURED_DEPENDENCIES_CONTEXT_KEY, INVOCATION_MIDDLEWARE_CONTEXT_KEY):
             continue
         if key in configured and configured[key] is value:
             if key in worker_keys:
@@ -86,6 +121,10 @@ async def run_task(
             stream=task_stream,
             dependencies=dependencies,
             variables=derive_child_variables(parent_context.variables),
+            middleware=[
+                _ParentRequestToolMiddleware(factory)
+                for factory in parent_context.dependencies.get(INVOCATION_MIDDLEWARE_CONTEXT_KEY, ())
+            ],
         )
     except asyncio.CancelledError as exc:
         await forwarder.reject(exc)
