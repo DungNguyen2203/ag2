@@ -46,6 +46,7 @@ from ag2.events import (
     ToolResultEvent,
     ToolResultsEvent,
     UrlInput,
+    Usage,
     UsageEvent,
 )
 from ag2.middleware.base import (
@@ -64,7 +65,7 @@ try:
     from opentelemetry import trace
     from opentelemetry.propagate import extract
     from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.trace import SpanKind, StatusCode
+    from opentelemetry.trace import Span, SpanKind, StatusCode
 except ImportError as _err:
     raise ImportError(
         "OpenTelemetry packages are required for TelemetryMiddleware. Install them with: pip install ag2[tracing]"
@@ -231,6 +232,38 @@ def _retire_usage_watcher(stream: Any) -> None:
     sub_id = _usage_watchers.pop(stream, None)
     if sub_id is not None:
         stream.unsubscribe(sub_id)
+
+
+# Usage keys from the OpenTelemetry GenAI semantic conventions registry.
+_USAGE_CACHE_CREATION = "gen_ai.usage.cache_creation.input_tokens"
+_USAGE_CACHE_READ = "gen_ai.usage.cache_read.input_tokens"
+_USAGE_REASONING = "gen_ai.usage.reasoning.output_tokens"
+# The keys written before the registry ones. Written beside them for one minor
+# release, so stored traces, queries and dashboards keep working meanwhile.
+_LEGACY_USAGE_CACHE_CREATION = "gen_ai.usage.cache_creation_input_tokens"
+_LEGACY_USAGE_CACHE_READ = "gen_ai.usage.cache_read_input_tokens"
+_LEGACY_USAGE_THINKING = "gen_ai.usage.thinking_tokens"
+
+
+def _set_usage_attributes(span: Span, usage: Usage) -> None:
+    if usage.prompt_tokens:
+        span.set_attribute("gen_ai.usage.input_tokens", int(usage.prompt_tokens))
+    if usage.completion_tokens:
+        span.set_attribute("gen_ai.usage.output_tokens", int(usage.completion_tokens))
+    if usage.cache_creation_input_tokens:
+        span.set_attribute(_USAGE_CACHE_CREATION, int(usage.cache_creation_input_tokens))
+        span.set_attribute(_LEGACY_USAGE_CACHE_CREATION, int(usage.cache_creation_input_tokens))
+    if usage.cache_creation_extended_input_tokens is not None:
+        # The registry has no key for retention-specific cache writes.
+        span.set_attribute(
+            "gen_ai.usage.cache_creation_extended_input_tokens", int(usage.cache_creation_extended_input_tokens)
+        )
+    if usage.cache_read_input_tokens:
+        span.set_attribute(_USAGE_CACHE_READ, int(usage.cache_read_input_tokens))
+        span.set_attribute(_LEGACY_USAGE_CACHE_READ, int(usage.cache_read_input_tokens))
+    if usage.thinking_tokens:
+        span.set_attribute(_USAGE_REASONING, int(usage.thinking_tokens))
+        span.set_attribute(_LEGACY_USAGE_THINKING, int(usage.thinking_tokens))
 
 
 class TelemetryMiddleware(MiddlewareFactory):
@@ -427,20 +460,7 @@ class _TelemetryMiddlewareInstance(BaseMiddleware):
                 span.set_attribute("gen_ai.provider.name", event.provider)
 
             usage = event.usage
-            if usage.prompt_tokens:
-                span.set_attribute("gen_ai.usage.input_tokens", int(usage.prompt_tokens))
-            if usage.completion_tokens:
-                span.set_attribute("gen_ai.usage.output_tokens", int(usage.completion_tokens))
-            if usage.cache_creation_input_tokens:
-                span.set_attribute("gen_ai.usage.cache_creation_input_tokens", int(usage.cache_creation_input_tokens))
-            if usage.cache_creation_extended_input_tokens is not None:
-                span.set_attribute(
-                    "gen_ai.usage.cache_creation_extended_input_tokens", int(usage.cache_creation_extended_input_tokens)
-                )
-            if usage.cache_read_input_tokens:
-                span.set_attribute("gen_ai.usage.cache_read_input_tokens", int(usage.cache_read_input_tokens))
-            if usage.thinking_tokens:
-                span.set_attribute("gen_ai.usage.thinking_tokens", int(usage.thinking_tokens))
+            _set_usage_attributes(span, usage)
             if usage.total_tokens:
                 span.set_attribute(ATTR_USAGE_TOTAL, int(usage.total_tokens))
         finally:
@@ -495,20 +515,7 @@ class _TelemetryMiddlewareInstance(BaseMiddleware):
                 span.set_attribute("gen_ai.response.finish_reasons", [response.finish_reason])
 
             usage = response.usage
-            if usage.prompt_tokens:
-                span.set_attribute("gen_ai.usage.input_tokens", int(usage.prompt_tokens))
-            if usage.completion_tokens:
-                span.set_attribute("gen_ai.usage.output_tokens", int(usage.completion_tokens))
-            if usage.cache_creation_input_tokens:
-                span.set_attribute("gen_ai.usage.cache_creation_input_tokens", int(usage.cache_creation_input_tokens))
-            if usage.cache_creation_extended_input_tokens is not None:
-                span.set_attribute(
-                    "gen_ai.usage.cache_creation_extended_input_tokens", int(usage.cache_creation_extended_input_tokens)
-                )
-            if usage.cache_read_input_tokens:
-                span.set_attribute("gen_ai.usage.cache_read_input_tokens", int(usage.cache_read_input_tokens))
-            if usage.thinking_tokens:
-                span.set_attribute("gen_ai.usage.thinking_tokens", int(usage.thinking_tokens))
+            _set_usage_attributes(span, usage)
 
             # ``message`` is None on a tool-call-only reply, which still has the calls.
             if self._capture_content and (response.message or response.tool_calls):

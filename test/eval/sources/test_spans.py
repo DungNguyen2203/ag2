@@ -165,6 +165,10 @@ def _usage_span(
     )
 
 
+def _with_attributes(span: SpanData, extra: dict[str, object]) -> SpanData:
+    return replace(span, attributes={**span.attributes, **extra})
+
+
 # OpenInference dialect span builders (openinference.span.kind + llm.*/tool.*).
 def _oi_agent(start_ns: int = 0, end_ns: int = 500 * _MS) -> SpanData:
     return SpanData(
@@ -243,6 +247,51 @@ class TestAG2GenAIConvention:
         )
         assert usage_event.kind == "subtask"
         assert usage_event.label == "worker"
+
+    def test_usage_span_reads_the_semconv_registry_keys(self) -> None:
+        span = _with_attributes(
+            _usage_span(20 * _MS, kind="model_call", cache_create=0, cache_read=0),
+            {
+                "gen_ai.usage.cache_creation.input_tokens": 30,
+                "gen_ai.usage.cache_read.input_tokens": 60,
+                "gen_ai.usage.reasoning.output_tokens": 25,
+            },
+        )
+        trace = spans_to_trace([_agent_span(), span])
+
+        [usage_event] = trace.events_of(UsageEvent)
+        assert usage_event.usage == Usage(
+            prompt_tokens=900,
+            completion_tokens=90,
+            total_tokens=990,
+            cache_creation_input_tokens=30,
+            cache_read_input_tokens=60,
+            thinking_tokens=25,
+        )
+
+    def test_usage_span_prefers_the_registry_keys_over_the_old_ones(self) -> None:
+        span = _with_attributes(
+            _usage_span(20 * _MS, kind="model_call", cache_create=7, cache_read=3),
+            {
+                "gen_ai.usage.thinking_tokens": 1,
+                "gen_ai.usage.cache_creation.input_tokens": 30,
+                "gen_ai.usage.cache_read.input_tokens": 60,
+                "gen_ai.usage.reasoning.output_tokens": 25,
+            },
+        )
+        trace = spans_to_trace([_agent_span(), span])
+
+        [usage_event] = trace.events_of(UsageEvent)
+        assert usage_event.usage.cache_creation_input_tokens == 30
+        assert usage_event.usage.cache_read_input_tokens == 60
+        assert usage_event.usage.thinking_tokens == 25
+
+    def test_llm_span_reads_reasoning_tokens_from_the_registry_key(self) -> None:
+        span = _with_attributes(_llm_span(10 * _MS), {"gen_ai.usage.reasoning.output_tokens": 4})
+        trace = spans_to_trace([_agent_span(), span])
+
+        [response] = trace.events_of(ModelResponse)
+        assert response.usage.thinking_tokens == 4
 
     def test_usage_span_reconstructs_extended_cache_writes(self) -> None:
         trace = spans_to_trace([

@@ -1370,6 +1370,46 @@ async def test_thinking_tokens_when_nonzero(otel_setup):
 
 
 @pytest.mark.asyncio()
+async def test_cache_and_reasoning_counts_use_the_semconv_registry_keys(otel_setup):
+    """The registry keys carry the counts; the keys written before them stay for one minor release."""
+    exporter, provider = otel_setup
+
+    agent = Agent(
+        "assistant",
+        config=TestConfig(
+            ModelResponse(
+                message=ModelMessage("Hi!"),
+                usage=Usage(
+                    prompt_tokens=100,
+                    completion_tokens=40,
+                    cache_read_input_tokens=60,
+                    cache_creation_input_tokens=30,
+                    thinking_tokens=25,
+                ),
+                model="claude-sonnet-5",
+                provider="anthropic",
+            ),
+        ),
+        middleware=[TelemetryMiddleware(tracer_provider=provider, agent_name="assistant")],
+    )
+
+    await agent.ask("Hello")
+
+    expected = {
+        "gen_ai.usage.cache_read.input_tokens": 60,
+        "gen_ai.usage.cache_creation.input_tokens": 30,
+        "gen_ai.usage.reasoning.output_tokens": 25,
+        "gen_ai.usage.cache_read_input_tokens": 60,
+        "gen_ai.usage.cache_creation_input_tokens": 30,
+        "gen_ai.usage.thinking_tokens": 25,
+    }
+    llm_span = next(s for s in exporter.get_finished_spans() if s.attributes.get("ag2.span.type") == "llm")
+    [usage_span] = _usage_spans(exporter)
+    assert dict(llm_span.attributes) == IsPartialDict(expected)
+    assert dict(usage_span.attributes) == IsPartialDict(expected)
+
+
+@pytest.mark.asyncio()
 async def test_span_attributes_stamped_on_all_spans(otel_setup):
     """Extra span_attributes are applied to every span type the middleware emits."""
     exporter, provider = otel_setup
